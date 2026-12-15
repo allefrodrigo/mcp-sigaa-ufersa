@@ -29,7 +29,7 @@ Todas são **somente leitura**: o servidor não envia tarefas, não se matricula
 | `sigaa_atividades` | Próximas provas, tarefas e enquetes do portal |
 | `sigaa_notas` | Relatório de notas de todos os períodos: unidades, recuperação, resultado, faltas e situação |
 | `sigaa_turma` | Página da turma virtual (notícia mais recente, tópicos de aula, materiais). Com `secao`, abre um item do menu: `Notícias`, `Ver Notas`, `Frequência`, `Tarefas`, `Participantes`… |
-| `sigaa_ler_pagina` | Texto de qualquer página `/sigaa/...`, para o que não tem ferramenta própria |
+| `sigaa_ler_pagina` | Texto de uma página `.jsf` do SIGAA sem parâmetros na URL, para o que não tem ferramenta própria |
 
 ## Instalação
 
@@ -70,8 +70,10 @@ ok    sigaa_notas {}  1567 ms, 16046 caracteres
 ok    sigaa_turma {"turma":"qualidade"}  1814 ms, 3311 caracteres
 ok    sigaa_turma {"turma":"qualidade","secao":"Notícias"}  1521 ms, 1374 caracteres
 ok    sigaa_ler_pagina {"caminho":"/sigaa/portais/discente/discente.jsf"}  867 ms, 5172 caracteres
-ok    trava de domínio recusa //exemplo.invalid/x
-ok    trava de domínio recusa https://sigaa.ufersa.edu.br.exemplo.invalid/x
+ok    trava recusa //exemplo.invalid/x
+ok    trava recusa https://sigaa.ufersa.edu.br.exemplo.invalid/x
+ok    trava recusa /sigaa/logar.do?dispatch=logOff
+ok    trava recusa /sigaa/portais/discente/discente.jsf?acao=1
 ```
 
 Para ver o conteúdo das respostas, rode `MOSTRAR=1 npm run testar`. Para escolher a turma testada, use `npm run testar -- "qualidade"`.
@@ -120,7 +122,9 @@ A sessão fica em memória. Quando ela expira, o servidor faz login de novo e re
 
 - **A senha só vai ao SIGAA e ao SSO da UFERSA.** Ela fica no seu `.env` e nunca é gravada em outro lugar.
 - **Só HTTPS.** O servidor se recusa a iniciar se `SIGAA_URL` não for `https://`.
-- **Trava de domínio.** Cada requisição, inclusive cada redirecionamento, só pode ir ao host do SIGAA e ao SSO que o próprio SIGAA indica no login. Os cookies ficam separados por host. `sigaa_ler_pagina` só aceita caminhos `/sigaa/...`. Isso impede que um texto dentro do SIGAA (uma notícia ou um tópico de fórum escrito para enganar a IA) leve o modelo a mandar sua sessão para outro site.
+- **Trava de domínio.** Cada requisição, inclusive cada redirecionamento, só pode ir ao host do SIGAA e ao SSO que o próprio SIGAA indica no login. Os cookies ficam separados por host. Isso impede que um texto dentro do SIGAA (uma notícia ou um tópico de fórum escrito para enganar a IA) leve o modelo a mandar sua sessão para outro site.
+- **`sigaa_ler_pagina` só lê.** Aceita apenas páginas `.jsf` sem parâmetros. No JSF, ações exigem POST com `ViewState`, e um GET assim só exibe a página. Ações Struts (`.do?dispatch=...`, como o logout) e URLs com parâmetros são recusadas.
+- **Texto de terceiros marcado.** As respostas com texto livre do SIGAA trazem um campo `aviso` lembrando o modelo de tratar notícias e fóruns como dados, não como instruções.
 - **Erro em vez de lista vazia.** Se uma página não tem o bloco esperado, a ferramenta avisa, em vez de dizer que você não tem turmas ou atividades.
 - **Turma conferida.** Depois de abrir uma turma, o servidor confere se o SIGAA mostrou a turma pedida.
 

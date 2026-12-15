@@ -48,9 +48,14 @@ if (turma) {
 }
 await chamar("sigaa_ler_pagina", { caminho: "/sigaa/portais/discente/discente.jsf" });
 
-// A trava de domínio precisa recusar estes endereços sem fazer requisição.
-for (const caminho of ["//exemplo.invalid/x", "https://sigaa.ufersa.edu.br.exemplo.invalid/x"]) {
+// As travas precisam recusar estes endereços sem fazer requisição: outro domínio, ação Struts e URL com parâmetros.
+for (const caminho of [
+  "//exemplo.invalid/x",
+  "https://sigaa.ufersa.edu.br.exemplo.invalid/x",
+  "/sigaa/logar.do?dispatch=logOff",
+  "/sigaa/portais/discente/discente.jsf?acao=1",
+]) {
   const res = await client.callTool({ name: "sigaa_ler_pagina", arguments: { caminho } });
-  console.log(`${res.isError ? "ok  " : "FALHA"}  trava de domínio recusa ${caminho}`);
+  console.log(`${res.isError ? "ok  " : "FALHA"}  trava recusa ${caminho}`);
 }
 await client.close();

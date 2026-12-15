@@ -29,7 +29,7 @@ if (parsedUrl.protocol !== "https:" && !(local && parsedUrl.protocol === "http:"
 
 const sigaa = new SigaaClient({ baseUrl, username, password });
 
-const server = new McpServer({ name: "sigaa", version: "1.0.0" });
+const server = new McpServer({ name: "sigaa", version: "1.1.0" });
 
 function ok(data: unknown) {
   const text = typeof data === "string" ? data : JSON.stringify(data, null, 2);
@@ -104,6 +104,50 @@ server.registerTool(
     annotations: { readOnlyHint: true },
   },
   ({ turma, secao }) => run(() => sigaa.abrirTurma(turma, secao)),
+);
+
+server.registerTool(
+  "sigaa_turmas_proximo_semestre",
+  {
+    title: "Turmas do próximo semestre",
+    description:
+      "Lista as turmas que a coordenação solicitou para o próximo período com vagas para o curso do aluno: " +
+      "código, nome, departamento, situação (Atendida, Removida...), horário e vagas. Use para planejar a matrícula.",
+    inputSchema: {},
+    annotations: { readOnlyHint: true },
+  },
+  () => run(() => sigaa.turmasProximoSemestre()),
+);
+
+server.registerTool(
+  "sigaa_estrutura_curricular",
+  {
+    title: "Estrutura curricular",
+    description:
+      "Devolve a estrutura curricular (currículo) do curso do aluno: dados e cargas horárias, disciplinas obrigatórias por nível e optativas. " +
+      "Sem 'codigo', usa a estrutura mais recente do turno do curso; a resposta lista as outras em 'outras_estruturas'.",
+    inputSchema: {
+      codigo: z.string().regex(/^\w{1,20}$/).optional().describe("Código da estrutura, ex.: '2018' (opcional)"),
+    },
+    annotations: { readOnlyHint: true },
+  },
+  ({ codigo }) => run(() => sigaa.estruturaCurricular(codigo)),
+);
+
+server.registerTool(
+  "sigaa_componente",
+  {
+    title: "Ficha de disciplina",
+    description:
+      "Abre a ficha de uma ou mais disciplinas pelo código: pré-requisitos, co-requisitos, equivalências, " +
+      "expressões específicas por currículo (valem no lugar das gerais), disciplinas que ela libera, carga horária e ementa. " +
+      "Cada código custa algumas requisições ao SIGAA: peça só os que precisar.",
+    inputSchema: {
+      codigos: z.array(z.string()).min(1).max(10).describe("Códigos das disciplinas, ex.: ['EXA0163', 'EXA0170']"),
+    },
+    annotations: { readOnlyHint: true },
+  },
+  ({ codigos }) => run(() => sigaa.componentes(codigos)),
 );
 
 server.registerTool(

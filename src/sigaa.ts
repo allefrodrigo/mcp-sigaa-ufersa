@@ -39,6 +39,13 @@ function clean(s: string): string {
   return s.replace(/\s+/g, " ").trim();
 }
 
+/** "Hist&#243;rico" -> "Histórico" (também remove tags como <br/>). */
+function decodeEntities(s: string): string {
+  return cheerio.load(`<i>${s}</i>`)("i").text();
+}
+
+const CODIGO_COMPONENTE = /^[A-Z]{2,4}\d{3,5}$/;
+
 /** Converte HTML em texto legível (tabelas viram linhas). */
 export function htmlToText(html: string, maxChars = 20000): string {
   const text = convert(html, {
@@ -208,6 +215,14 @@ export class SigaaClient {
 
   private async submitForm(page: Page, form: cheerio.Cheerio<any>, extra: [string, string][], trustRedirects = false): Promise<Page> {
     const fields = this.formFields(page.$, form);
+    // Várias páginas do SIGAA têm HTML malformado (o <form> fecha antes dos campos) e o parser entrega o form vazio.
+    // Sem o campo com o id do form e o ViewState, o JSF não reconhece o postback e só redesenha a página.
+    const viewState = page.$('input[name="javax.faces.ViewState"]').first().attr("value");
+    if (viewState) {
+      const formId = form.attr("id") ?? form.attr("name");
+      if (formId && !fields.some(([n]) => n === formId)) fields.push([formId, formId]);
+      if (!fields.some(([n]) => n === "javax.faces.ViewState")) fields.push(["javax.faces.ViewState", viewState]);
+    }
     for (const [k, v] of extra) {
       const i = fields.findIndex(([n]) => n === k);
       if (i >= 0) fields[i] = [k, v];
@@ -248,7 +263,8 @@ export class SigaaClient {
     let action: string | null = null;
     let e: RegExpExecArray | null;
     while ((e = entry.exec(scripts))) {
-      if (norm(e[1]).includes(wanted) || norm(e[2]).includes(wanted)) {
+      // Os rótulos vêm com entidades HTML ("Hist&#243;rico"): decodifica antes de comparar.
+      if (norm(decodeEntities(e[1])).includes(wanted) || norm(e[2]).includes(wanted)) {
         action = e[2];
         break;
       }
@@ -541,6 +557,268 @@ export class SigaaClient {
         },
       };
     });
+  }
+
+  /** "Curso:" do quadro de dados do portal, ex.: "CIÊNCIA DA COMPUTAÇÃO/CCEN - MOSSORÓ - BACHARELADO - MT". */
+  private cursoDoAluno(portal: Page): string {
+    const $ = portal.$;
+    const td = $("#agenda-docente td, #perfil-docente td")
+      .filter((_, el) => /^curso:?$/i.test(clean($(el).text())))
+      .first();
+    const curso = clean(td.next("td").text());
+    if (!curso) throw new SigaaError("Curso do aluno não encontrado no portal (#agenda-docente)");
+    return curso;
+  }
+
+  /** Turmas que a coordenação pediu para o próximo período, com vagas reservadas para o curso do aluno. */
+  async turmasProximoSemestre() {
+    return this.withSession<{ turmas: Record<string, string>[]; texto?: string; aviso?: string }>(async () => {
+      const portal = await this.portal();
+      const page = await this.menuAction(portal, "solicitacaoTurma.iniciarListaSolicitacoesCursoPortalDiscente");
+      const $ = page.$;
+      const tabela = $("table.listagem")
+        .filter((_, t) => /ano-per[ií]odo/i.test(norm($(t).find("tr").first().text())))
+        .first();
+      if (!tabela.length) {
+        // Sem tabela, devolve o texto da página (ex.: aviso de que ainda não há solicitações), nunca uma lista vazia muda.
+        return { page, value: { turmas: [], texto: htmlToText($("#conteudo").html() ?? page.html, 4000) } };
+      }
+      let departamento = "";
+      const turmas: Record<string, string>[] = [];
+      tabela.find("tr").each((_, tr) => {
+        const $tr = $(tr);
+        if ($tr.hasClass("periodo")) {
+          departamento = clean($tr.text());
+          return;
+        }
+        const tds = $tr.children("td");
+        const periodo = clean($(tds[0]).text());
+        if (tds.length < 6 || !/^\d{4}-\d$/.test(periodo)) return;
+        const componente = clean($(tds[1]).text());
+        const m = /^(\S+)\s*-\s*(.+)$/.exec(componente);
+        turmas.push({
+          periodo,
+          codigo: m?.[1] ?? "",
+          nome: m?.[2] ?? componente,
+          departamento,
+          tipo: clean($(tds[2]).text()),
+          situacao: clean($(tds[3]).text()),
+          horario: clean($(tds[4]).text()),
+          vagas: clean($(tds[5]).text()),
+        });
+      });
+      return {
+        page,
+        value: {
+          aviso:
+            "Turmas que a coordenação solicitou com vagas para o seu curso. 'Removida' significa que a turma não será aberta. " +
+            "A oferta pode mudar até a matrícula. Horário: 2=seg ... 7=sáb; M/T/N = manhã/tarde/noite; números = aulas do turno.",
+          turmas,
+        },
+      };
+    });
+  }
+
+  /**
+   * Estrutura curricular do curso do aluno: disciplinas obrigatórias por nível, optativas e cargas horárias.
+   * Sem `codigo`, usa a estrutura mais recente com o mesmo turno do curso do aluno.
+   */
+  async estruturaCurricular(codigo?: string) {
+    return this.withSession(async () => {
+      const portal = await this.portal();
+      const cursoAluno = this.cursoDoAluno(portal);
+      const busca = await this.menuAction(portal, "curriculo.popularBuscaGeral");
+      const $b = busca.$;
+      const select = $b("select").filter((_, s) => /:curso$/.test($b(s).attr("name") ?? "")).first();
+      const form = select.closest("form");
+      if (!select.length || !form.length) throw new SigaaError("Formulário de busca de estrutura curricular não encontrado");
+
+      // As opções têm o nome do curso sem o turno: escolhe a mais longa que seja início do curso do aluno.
+      const alvo = norm(cursoAluno);
+      let opcao: cheerio.Cheerio<any> | null = null;
+      let melhor = 0;
+      select.find("option").each((_, o) => {
+        const t = norm($b(o).text());
+        if (t && alvo.startsWith(t) && t.length > melhor) {
+          melhor = t.length;
+          opcao = $b(o);
+        }
+      });
+      if (!opcao) throw new SigaaError(`Curso "${cursoAluno}" não encontrado na busca de estruturas curriculares`);
+      const nomeSelect = select.attr("name")!;
+      const botao = form.find('input[type="submit"]').filter((_, b) => /buscar/i.test($b(b).attr("value") ?? "")).first();
+      const res = await this.submitForm(busca, form, [
+        [nomeSelect.replace(/:curso$/, ":checkCurso"), "on"],
+        [nomeSelect, (opcao as cheerio.Cheerio<any>).attr("value") ?? ""],
+        [botao.attr("name") ?? "", botao.attr("value") ?? "Buscar"],
+      ]);
+
+      const $r = res.$;
+      const estruturas = $r("table.listagem tr")
+        .map((_, tr) => {
+          const tds = $r(tr).children("td");
+          const cod = clean($r(tds[0]).text());
+          if (!/^\w+$/.test(cod) || tds.length < 4) return null;
+          const link = $r(tr)
+            .find('a[onclick*="jsfcljs"]')
+            .filter((__, a) => /relat[oó]rio da estrutura/i.test(($r(a).attr("title") ?? "") + ($r(a).find("img").attr("title") ?? "")))
+            .first();
+          return { codigo: cod, ano_periodo: clean($r(tds[1]).text()), matriz: clean($r(tds[2]).text()), situacao: clean($r(tds[3]).text()), link };
+        })
+        .get()
+        .filter(Boolean) as { codigo: string; ano_periodo: string; matriz: string; situacao: string; link: cheerio.Cheerio<any> }[];
+      if (!estruturas.length) throw new SigaaError("Nenhuma estrutura curricular encontrada para o curso");
+
+      const turno = /-\s*([A-Z]{1,3})\s*$/.exec(cursoAluno)?.[1];
+      const escolhida = codigo
+        ? estruturas.find((e) => e.codigo === codigo)
+        : [...estruturas]
+            .filter((e) => !turno || new RegExp(`-\\s*${turno}$`).test(e.matriz))
+            .sort((a, b) => b.ano_periodo.localeCompare(a.ano_periodo))[0] ?? estruturas[0];
+      if (!escolhida) throw new Error(`Estrutura "${codigo}" não encontrada. Disponíveis: ${estruturas.map((e) => e.codigo).join(", ")}`);
+      if (!escolhida.link.length) throw new SigaaError(`Link do relatório da estrutura ${escolhida.codigo} não encontrado`);
+
+      const rel = await this.clickJsf(res, escolhida.link);
+      const $ = rel.$;
+      if (!$("tr.componentes").length) throw new SigaaError("Relatório da estrutura curricular não reconhecido");
+
+      const dados: Record<string, string> = {};
+      $("tr").each((_, tr) => {
+        const th = $(tr).children("th");
+        const td = $(tr).children("td");
+        if (th.length === 1 && td.length === 1) {
+          const k = clean(th.text()).replace(/:$/, "");
+          const v = clean(td.text());
+          if (k && v && k.length < 70) dados[k] = v;
+        }
+      });
+
+      // O HTML é malformado (form dentro da tabela): percorre as linhas em ordem e usa os títulos como seções.
+      const secoes: { titulo: string; componentes: Record<string, string>[] }[] = [];
+      $("tr").each((_, tr) => {
+        const $tr = $(tr);
+        if ($tr.hasClass("tituloRelatorio")) secoes.push({ titulo: clean($tr.text()), componentes: [] });
+        else if ($tr.hasClass("componentes") && secoes.length) {
+          const tds = $tr.children("td").map((__, td) => clean($(td).text())).get();
+          const m = /^(.*?)\s*-\s*(\d+h)$/.exec(tds[1] ?? "");
+          secoes[secoes.length - 1].componentes.push({
+            codigo: tds[0] ?? "",
+            nome: m?.[1] ?? tds[1] ?? "",
+            ch: m?.[2] ?? tds[2] ?? "",
+            tipo: tds[3] ?? "",
+            natureza: tds[4] ?? "",
+          });
+        }
+      });
+
+      return {
+        page: rel,
+        value: {
+          curso_do_aluno: cursoAluno,
+          estrutura: { codigo: escolhida.codigo, ano_periodo: escolhida.ano_periodo, matriz: escolhida.matriz },
+          dados,
+          obrigatorias_por_nivel: secoes.filter((s) => /n[ií]vel/i.test(s.titulo)).map((s) => ({ nivel: s.titulo, componentes: s.componentes })),
+          optativas: secoes.find((s) => /optativ/i.test(s.titulo))?.componentes ?? [],
+          complementares: secoes.find((s) => /complementar/i.test(s.titulo))?.componentes ?? [],
+          outras_estruturas: estruturas.filter((e) => e !== escolhida).map(({ link, ...e }) => e),
+          aviso:
+            "A estrutura escolhida é a mais recente do turno do seu curso. Se o seu histórico citar outra (ex.: migração), " +
+            "chame de novo com o código dela. Pré-requisitos ficam em sigaa_componente.",
+        },
+      };
+    });
+  }
+
+  /** Ficha de componentes curriculares: pré-requisitos (gerais e por currículo), equivalências, o que cada um libera e ementa. */
+  async componentes(codigos: string[]) {
+    const lista = [...new Set(codigos.map((c) => c.trim().toUpperCase()))];
+    const invalidos = lista.filter((c) => !CODIGO_COMPONENTE.test(c));
+    if (invalidos.length) throw new Error(`Código inválido: ${invalidos.join(", ")}. Use o formato EXA0163.`);
+    return this.withSession(async () => {
+      const fichas: Record<string, unknown>[] = [];
+      let ultima: Page | null = null;
+      for (const codigo of lista) {
+        if (ultima) await new Promise((r) => setTimeout(r, 300)); // gentileza com o servidor
+        const { page, value } = await this.fichaComponente(codigo);
+        ultima = page;
+        fichas.push(value);
+      }
+      return { page: ultima!, value: fichas };
+    });
+  }
+
+  private async fichaComponente(codigo: string): Promise<{ page: Page; value: Record<string, unknown> }> {
+    const portal = await this.portal();
+    const busca = await this.menuAction(portal, "componenteCurricular.popularBuscaDiscente");
+    const $b = busca.$;
+    const check = $b('input[type="checkbox"]').filter((_, c) => /:checkCodigo$/.test($b(c).attr("name") ?? "")).first();
+    const campo = check.closest("tr").find('input[type="text"]').first();
+    const form = check.closest("form");
+    const botao = form.find('input[type="submit"]').filter((_, b) => /buscar/i.test($b(b).attr("value") ?? "")).first();
+    if (!check.length || !campo.length || !form.length) throw new SigaaError("Formulário de busca de componentes não encontrado");
+    const res = await this.submitForm(busca, form, [
+      [check.attr("name")!, "on"],
+      [campo.attr("name")!, codigo],
+      [botao.attr("name") ?? "", botao.attr("value") ?? "Buscar"],
+    ]);
+    const linha = res
+      .$("tr")
+      .filter((_, tr) => clean(res.$(tr).children("td").first().text()) === codigo)
+      .first();
+    const detalhar = linha.find('a[onclick*="jsfcljs"]').filter((_, a) => /detalhar/i.test(res.$(a).attr("title") ?? "")).first();
+    if (!detalhar.length) return { page: res, value: { codigo, erro: "Componente não encontrado na busca do SIGAA" } };
+
+    const ficha = await this.clickJsf(res, detalhar);
+    const $ = ficha.$;
+    if (!/resumo do componente curricular/i.test(norm($("body").text()))) {
+      throw new SigaaError(`A ficha do componente ${codigo} não abriu`);
+    }
+    const campos: Record<string, string> = {};
+    $("tr").each((_, tr) => {
+      const th = $(tr).children("th");
+      const td = $(tr).children("td");
+      if (th.length === 1 && td.length === 1) campos[clean(th.text()).replace(/:$/, "")] = clean(td.text());
+    });
+    const chTotal = $("tr")
+      .filter((_, tr) => /^total de carga hor[aá]ria do componente/i.test(clean($(tr).children("td").first().text())))
+      .first()
+      .children("td")
+      .last()
+      .text();
+    const tabela = (legenda: RegExp) =>
+      $("table").filter((_, t) => legenda.test(norm($(t).children("caption").first().text()))).first();
+    const linhas = (legenda: RegExp) =>
+      tabela(legenda)
+        .find("tr")
+        .map((_, tr) => [$(tr).children("td").map((__, td) => clean($(td).text())).get()])
+        .get()
+        .filter((cells: string[]) => cells.length && cells.some(Boolean)) as string[][];
+
+    const porCurriculo = linhas(/expressoes especificas de curriculo/)
+      .filter((c) => c.length >= 3 && !/^curr[ií]culo$/i.test(c[0]))
+      .map((c) => ({ curriculo: c[0], expressao: c[1], tipo: c[2], inicio: c[3] ?? "", fim: c[4] ?? "" }));
+
+    return {
+      page: ficha,
+      value: {
+        codigo: campos["Código"] ?? codigo,
+        nome: campos["Nome"] ?? "",
+        tipo: campos["Tipo do Componente Curricular"] ?? "",
+        unidade: campos["Unidade Responsável"] ?? "",
+        carga_horaria: clean(chTotal),
+        pre_requisitos: campos["Pré-Requisitos"] ?? "",
+        co_requisitos: campos["Co-Requisitos"] ?? "",
+        equivalencias: campos["Equivalências"] ?? "",
+        expressoes_por_curriculo: porCurriculo,
+        e_pre_requisito_de: linhas(/tem esse componente como pre-requisito/).map((c) => c[0]),
+        matriculavel_online: campos["Matriculável On-Line"] ?? "",
+        ementa: campos["Ementa/Descrição"] ?? "",
+        aviso:
+          "Quando 'expressoes_por_curriculo' tem uma linha do currículo do aluno, ela vale no lugar de 'pre_requisitos'. " +
+          "'e_pre_requisito_de' vem do SIGAA e pode estar incompleta: para saber o que uma disciplina libera, confira o pré-requisito das outras. " +
+          "Expressões usam códigos; chame sigaa_componente com eles para ver os nomes.",
+      },
+    };
   }
 
   /**

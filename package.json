@@ -1,6 +1,6 @@
 {
   "name": "mcp-sigaa-ufersa",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Servidor MCP (não oficial) para consultar o SIGAA da UFERSA: turmas, notas, atividades e turma virtual",
   "keywords": [
     "mcp",

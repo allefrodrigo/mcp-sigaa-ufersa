@@ -46,6 +46,10 @@ if (turma) {
   await chamar("sigaa_turma", { turma });
   await chamar("sigaa_turma", { turma, secao: "Notícias" });
 }
+await chamar("sigaa_turmas_proximo_semestre");
+const estrutura = await chamar("sigaa_estrutura_curricular");
+const primeira = estrutura.isError ? null : JSON.parse(estrutura.content[0].text).obrigatorias_por_nivel?.[0]?.componentes?.[0]?.codigo;
+if (primeira) await chamar("sigaa_componente", { codigos: [primeira] });
 await chamar("sigaa_ler_pagina", { caminho: "/sigaa/portais/discente/discente.jsf" });
 
 // As travas precisam recusar estes endereços sem fazer requisição: outro domínio, ação Struts e URL com parâmetros.

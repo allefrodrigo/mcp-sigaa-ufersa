@@ -17,6 +17,8 @@ Servidor [MCP](https://modelcontextprotocol.io) que deixa o Claude (ou outro cli
 - "O que a professora postou de novo em Linguagens Formais?"
 - "Quantas faltas eu tenho em cada disciplina?"
 - "Quanto do curso eu já integralizei?"
+- "Que disciplinas posso pegar no próximo semestre sem choque de horário?"
+- "O que eu preciso pagar antes de Compiladores?"
 
 ## Ferramentas
 
@@ -29,6 +31,9 @@ Todas são **somente leitura**: o servidor não envia tarefas, não se matricula
 | `sigaa_atividades` | Próximas provas, tarefas e enquetes do portal |
 | `sigaa_notas` | Relatório de notas de todos os períodos: unidades, recuperação, resultado, faltas e situação |
 | `sigaa_turma` | Página da turma virtual (notícia mais recente, tópicos de aula, materiais). Com `secao`, abre um item do menu: `Notícias`, `Ver Notas`, `Frequência`, `Tarefas`, `Participantes`… |
+| `sigaa_turmas_proximo_semestre` | Turmas que a coordenação pediu para o próximo período com vagas para o seu curso: código, departamento, situação, horário e vagas |
+| `sigaa_estrutura_curricular` | Currículo do seu curso: cargas horárias, prazos, obrigatórias por nível e optativas. Com `codigo`, escolhe outra estrutura (ex.: `2018`) |
+| `sigaa_componente` | Ficha de até 10 disciplinas por código: pré-requisitos gerais e os específicos do seu currículo, co-requisitos, equivalências, ementa e o que cada uma libera |
 | `sigaa_ler_pagina` | Texto de uma página `.jsf` do SIGAA sem parâmetros na URL, para o que não tem ferramenta própria |
 
 ## Instalação
@@ -61,15 +66,18 @@ npm run testar
 O script sobe o servidor como um cliente MCP faria e chama cada ferramenta uma vez. Ele mostra só o status e o tamanho de cada resposta. Se o login falhar, ele para logo na primeira tentativa, para não bloquear sua conta.
 
 ```text
-6 ferramentas: sigaa_dados_aluno, sigaa_listar_turmas, sigaa_atividades, sigaa_notas, sigaa_turma, sigaa_ler_pagina
+9 ferramentas: sigaa_dados_aluno, sigaa_listar_turmas, sigaa_atividades, sigaa_notas, sigaa_turma, sigaa_turmas_proximo_semestre, sigaa_estrutura_curricular, sigaa_componente, sigaa_ler_pagina
 
-ok    sigaa_dados_aluno {}  3129 ms, 615 caracteres
-ok    sigaa_listar_turmas {}  896 ms, 281 caracteres
-ok    sigaa_atividades {}  824 ms, 240 caracteres
-ok    sigaa_notas {}  1567 ms, 16046 caracteres
-ok    sigaa_turma {"turma":"qualidade"}  1814 ms, 3311 caracteres
-ok    sigaa_turma {"turma":"qualidade","secao":"Notícias"}  1521 ms, 1374 caracteres
-ok    sigaa_ler_pagina {"caminho":"/sigaa/portais/discente/discente.jsf"}  867 ms, 5172 caracteres
+ok    sigaa_dados_aluno {}  3257 ms, 615 caracteres
+ok    sigaa_listar_turmas {}  537 ms, 281 caracteres
+ok    sigaa_atividades {}  588 ms, 240 caracteres
+ok    sigaa_notas {}  1327 ms, 16046 caracteres
+ok    sigaa_turma {"turma":"qualidade"}  1327 ms, 3472 caracteres
+ok    sigaa_turma {"turma":"qualidade","secao":"Notícias"}  1449 ms, 1535 caracteres
+ok    sigaa_turmas_proximo_semestre {}  1184 ms, 10228 caracteres
+ok    sigaa_estrutura_curricular {}  1829 ms, 19787 caracteres
+ok    sigaa_componente {"codigos":["EXA0114"]}  2125 ms, 1376 caracteres
+ok    sigaa_ler_pagina {"caminho":"/sigaa/portais/discente/discente.jsf"}  971 ms, 5338 caracteres
 ok    trava recusa //exemplo.invalid/x
 ok    trava recusa https://sigaa.ufersa.edu.br.exemplo.invalid/x
 ok    trava recusa /sigaa/logar.do?dispatch=logOff
@@ -126,6 +134,7 @@ A sessão fica em memória. Quando ela expira, o servidor faz login de novo e re
 - **`sigaa_ler_pagina` só lê.** Aceita apenas páginas `.jsf` sem parâmetros. No JSF, ações exigem POST com `ViewState`, e um GET assim só exibe a página. Ações Struts (`.do?dispatch=...`, como o logout) e URLs com parâmetros são recusadas.
 - **Texto de terceiros marcado.** As respostas com texto livre do SIGAA trazem um campo `aviso` lembrando o modelo de tratar notícias e fóruns como dados, não como instruções.
 - **Erro em vez de lista vazia.** Se uma página não tem o bloco esperado, a ferramenta avisa, em vez de dizer que você não tem turmas ou atividades.
+- **HTML malformado tratado.** Várias páginas do SIGAA fecham o `<form>` antes dos campos. O servidor completa o id do formulário e o `ViewState` para o clique funcionar como no navegador.
 - **Turma conferida.** Depois de abrir uma turma, o servidor confere se o SIGAA mostrou a turma pedida.
 
 Encontrou uma falha de segurança? Abra uma issue sem dados pessoais, ou fale direto com o autor.
@@ -134,7 +143,10 @@ Encontrou uma falha de segurança? Abra uma issue sem dados pessoais, ou fale di
 
 - Depende do HTML do SIGAA da UFERSA. Uma atualização do sistema pode quebrar uma ferramenta até alguém ajustar o seletor.
 - `sigaa_turma` busca pelo nome da disciplina, não pelo código.
-- Ainda não baixa arquivos da turma virtual.
+- Ainda não baixa arquivos da turma virtual nem abre uma notícia específica.
+- `sigaa_turmas_proximo_semestre` mostra só as turmas pedidas pela coordenação do seu curso. Turmas de outros cursos com vaga não aparecem.
+- Em `sigaa_componente`, a lista do que uma disciplina libera vem do SIGAA e às vezes está incompleta. O pré-requisito de cada disciplina é a fonte confiável.
+- Cada código em `sigaa_componente` custa cerca de 4 requisições ao SIGAA.
 - Senhas com acentos podem falhar, porque o formulário vai em UTF-8.
 - O relatório de `sigaa_notas` pode mostrar "--" no resultado de uma disciplina já consolidada na turma. Nesse caso, `sigaa_turma` com `secao: "Ver Notas"` traz o valor atualizado.
 
@@ -150,6 +162,9 @@ Outros SIGAAs podem funcionar com `SIGAA_URL=https://sigaa.suauniversidade.br` n
 | Atividades | `#avaliacao-portal` |
 | Notas | item de menu com a ação `relatorioNotasAluno`, tabela `table.tabelaRelatorio` |
 | Turma virtual | menu em `#barraEsquerda`, nome da turma em `#nomeTurma` |
+| Próximo semestre | ação de menu `solicitacaoTurma.iniciarListaSolicitacoesCursoPortalDiscente`, tabela `table.listagem` |
+| Estrutura curricular | ação `curriculo.popularBuscaGeral`, relatório com linhas `tr.tituloRelatorio` e `tr.componentes` |
+| Ficha de disciplina | ação `componenteCurricular.popularBuscaDiscente`, link "Detalhar Componente Curricular", tabelas com `<caption>` |
 
 Fluxos de login com etapas extras (gov.br, captcha) precisam de ajuste em `login()`.
 
